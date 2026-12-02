@@ -25,19 +25,23 @@ $N8N_BIN start >"$N8N_USER_FOLDER/n8n.log" 2>&1 &
 N8N_PID=$!
 trap 'kill "$N8N_PID" "$MOCK_PID" 2>/dev/null || true' EXIT
 
-healthy=0
-for _ in $(seq 1 90); do
-  if curl --noproxy '*' -fsS "http://127.0.0.1:${N8N_PORT}/healthz" >/dev/null 2>&1; then
-    healthy=1
+# /healthz answers 200 as soon as the port is open, before database migrations. Readiness waits for them.
+ready=0
+for _ in $(seq 1 120); do
+  if curl --noproxy '*' -fsS "http://127.0.0.1:${N8N_PORT}/healthz/readiness" >/dev/null 2>&1; then
+    ready=1
+    break
+  fi
+  if ! kill -0 "$N8N_PID" 2>/dev/null; then
     break
   fi
   sleep 1
 done
-if [ "$healthy" -ne 1 ]; then
-  echo "n8n did not become healthy; last log lines:" >&2
+if [ "$ready" -ne 1 ]; then
+  echo "n8n did not become ready; last log lines:" >&2
   tail -n 20 "$N8N_USER_FOLDER/n8n.log" >&2 || true
   exit 1
 fi
-sleep 3  # give the published webhook a moment to register
 
+# The tests wait for the webhook itself before they start (see setUpModule), so there is no sleep here.
 python3 -m unittest discover -s tests -p 'test_*.py'

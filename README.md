@@ -27,16 +27,29 @@ flowchart LR
 
 ## Try it
 
+You need Docker and nothing else. There is no manual import and no n8n account to create first.
+
 ```bash
-docker compose up -d            # n8n on http://localhost:5678
+docker compose up -d --wait
 ```
 
-In n8n: **Workflows → Import from file →** `workflow/invoice-intake.json`, then **Publish**.
+A one-shot `n8n-init` container prepares the database, imports the workflow and publishes it. n8n then
+starts on http://localhost:5678, and the command returns when the container reports healthy.
+
+Send an invoice from bash:
 
 ```bash
 curl -s -X POST http://localhost:5678/webhook/invoice-intake \
   -H 'Content-Type: application/json' \
   -d "$(jq -Rs '{text: .}' samples/valid.txt)"
+```
+
+or from PowerShell:
+
+```powershell
+$text = [IO.File]::ReadAllText((Resolve-Path samples/valid.txt))
+$body = [Text.Encoding]::UTF8.GetBytes((@{ text = $text } | ConvertTo-Json))
+Invoke-RestMethod -Method Post -Uri http://localhost:5678/webhook/invoice-intake -ContentType 'application/json; charset=utf-8' -Body $body
 ```
 
 Answer for `samples/valid.txt`:
@@ -64,6 +77,25 @@ Answer for `samples/valid.txt`:
 `samples/bad_total.txt`, `samples/bad_cui.txt` and `samples/missing_date.txt` each return HTTP 202 with
 `status: "needs_review"` and the reason, for example `["invalid_cui_checksum"]`.
 
+If the very first request answers `404 ... is not registered`, n8n is still activating the workflow. Send
+it again.
+
+To look at the workflow, open http://localhost:5678. n8n asks for a local owner account on the first visit;
+the workflow is already there, published. A second `docker compose up` does not import it again, so changes
+made in the editor stay. `docker compose down` stops everything; with `-v` it also deletes the n8n volume.
+
+### Why an init step
+
+n8n answers `/healthz` with 200 as soon as its port is open. Database migrations start after that, and on a
+new volume they take a while. If `n8n import:workflow` runs through `docker compose exec` during that time,
+a second process starts migrating the same SQLite file and stops with `SQLITE_ERROR: duplicate column name`.
+The first Docker run of this demo on a second machine failed exactly this way.
+
+So nothing here runs the CLI next to a starting server. `n8n-init` finishes before n8n starts, and the
+container health check uses `/healthz/readiness`, which waits for the migrations. One gap is left: readiness
+turns 200 slightly before n8n activates published workflows. That is why the tests wait for the webhook
+itself and not for a health endpoint.
+
 ### Using a real model
 
 Add `"use_llm": true` to the request body. In the **Normalize input** node, set `llm_base_url` and `llm_model`
@@ -87,12 +119,18 @@ The script imports the workflow into a throwaway n8n, publishes it, starts n8n a
 
 The LLM branch is tested against `tests/mock_llm.py`, not against a paid provider.
 
+CI runs a second job for the Docker path: `docker compose up -d --wait` on a new volume, the nine tests that
+need no mock LLM against the container, the two commands from "Try it" as written, and a second `up` to
+check that nothing is imported twice.
+
 ## Limits
 
 - The regex parser understands one plain-text layout (see `samples/`). Other layouts need the LLM branch.
 - Nothing is stored. The workflow answers the caller; a sink (sheet, database) is the next step.
 - `needs_review` is returned to the caller. A Telegram approval step for a person is the next step.
+- CI runs the PowerShell command with PowerShell 7 on Linux. Windows PowerShell 5.1 is not covered by CI.
 
 ## How this was built
 
-With an AI coding assistant (Claude). Everything stated above is exercised by `scripts/ci.sh`.
+With an AI coding assistant (Claude). The workflow logic is exercised by `scripts/ci.sh`; the Docker path
+and the commands in "Try it" by the second CI job.

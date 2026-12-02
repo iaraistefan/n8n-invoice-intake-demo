@@ -6,6 +6,7 @@ on:
 
 jobs:
   e2e:
+    name: workflow logic (n8n from npm, mock LLM)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -18,3 +19,55 @@ jobs:
           python-version: "3.12"
       - name: End-to-end tests against a real n8n
         run: bash scripts/ci.sh
+
+  docker:
+    name: docker compose, as in the README
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Versions
+        run: |
+          docker version --format 'engine {{.Server.Version}}'
+          docker compose version
+      - name: Start on a new volume
+        run: docker compose up -d --wait --wait-timeout 300
+      - name: State after start
+        if: always()
+        run: |
+          docker compose ps -a
+          docker compose logs --no-log-prefix n8n-init | grep -v -E '(Starting|Finished) migration' | tail -n 15
+      - name: The workflow was imported and published, once
+        run: |
+          test "$(docker compose logs --no-log-prefix n8n-init | grep -c 'Successfully imported 1 workflow.')" = 1
+          docker compose logs --no-log-prefix n8n-init | grep -q 'Workflow invoiceIntakeDemo1 imported and published.'
+      - name: Tests that need no mock LLM, against the container
+        run: python3 -m unittest -v tests.test_workflow.RegexPath tests.test_workflow.CuiChecksum
+      - name: README command, bash
+        run: |
+          curl -s -X POST http://localhost:5678/webhook/invoice-intake \
+            -H 'Content-Type: application/json' \
+            -d "$(jq -Rs '{text: .}' samples/valid.txt)" | tee /tmp/answer.json
+          test "$(jq -r .status /tmp/answer.json)" = accepted
+      - name: README command, PowerShell 7
+        shell: pwsh
+        run: |
+          $text = [IO.File]::ReadAllText((Resolve-Path samples/valid.txt))
+          $body = [Text.Encoding]::UTF8.GetBytes((@{ text = $text } | ConvertTo-Json))
+          $answer = Invoke-RestMethod -Method Post -Uri http://localhost:5678/webhook/invoice-intake -ContentType 'application/json; charset=utf-8' -Body $body
+          $answer | ConvertTo-Json -Depth 5
+          if ($answer.status -ne 'accepted') { throw "expected accepted, got $($answer.status)" }
+      - name: A second up must not import again
+        run: |
+          docker compose up -d --wait --wait-timeout 300
+          docker compose ps -a
+          docker compose logs --no-log-prefix n8n-init | grep -v -E '(Starting|Finished) migration' | tail -n 6
+          test "$(docker compose logs --no-log-prefix n8n-init | grep -c 'Successfully imported 1 workflow.')" = 1
+          test "$(docker compose logs --no-log-prefix n8n-init | grep -c 'Nothing to do.')" = 1
+          python3 -m unittest tests.test_workflow.RegexPath.test_valid_invoice_is_accepted
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --tail 200

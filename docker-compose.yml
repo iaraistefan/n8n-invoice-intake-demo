@@ -1,14 +1,53 @@
+# n8n, pinned to the version the tests run against.
+#
+#   docker compose up -d --wait
+#
+# gives a working webhook with no manual step:
+#   1. n8n-init runs once, before the server. It prepares the database, then imports and publishes the workflow.
+#      If the workflow is already there it does nothing, so changes made in the editor survive a second `up`.
+#   2. n8n starts only after n8n-init has finished. See "Why an init step" in the README.
+
+x-n8n: &n8n
+  image: docker.n8n.io/n8nio/n8n:2.35.7
+  environment:
+    - N8N_DIAGNOSTICS_ENABLED=false
+    - N8N_VERSION_NOTIFICATIONS_ENABLED=false
+    - GENERIC_TIMEZONE=Europe/Bucharest
+
 services:
-  n8n:
-    image: docker.n8n.io/n8nio/n8n:2.35.7
-    ports:
-      - "5678:5678"
-    environment:
-      - N8N_DIAGNOSTICS_ENABLED=false
-      - N8N_VERSION_NOTIFICATIONS_ENABLED=false
-      - GENERIC_TIMEZONE=Europe/Bucharest
+  n8n-init:
+    <<: *n8n
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        if n8n list:workflow --onlyId | grep -qx invoiceIntakeDemo1; then
+          echo "Workflow invoiceIntakeDemo1 is already in this n8n. Nothing to do."
+          exit 0
+        fi
+        n8n import:workflow --input=/demo/invoice-intake.json
+        n8n publish:workflow --id=invoiceIntakeDemo1
+        echo "Workflow invoiceIntakeDemo1 imported and published."
     volumes:
       - n8n_data:/home/node/.n8n
+      - ./workflow/invoice-intake.json:/demo/invoice-intake.json:ro
+
+  n8n:
+    <<: *n8n
+    depends_on:
+      n8n-init:
+        condition: service_completed_successfully
+    ports:
+      - "5678:5678"
+    volumes:
+      - n8n_data:/home/node/.n8n
+    healthcheck:
+      # /healthz answers 200 as soon as the port is open. /healthz/readiness waits for the database.
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5678/healthz/readiness').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
 
 volumes:
   n8n_data:

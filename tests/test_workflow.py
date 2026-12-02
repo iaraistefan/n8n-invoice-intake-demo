@@ -1,13 +1,15 @@
 """End-to-end tests: they call the published n8n webhook and check the answers.
 
 Run through scripts/ci.sh, which imports the workflow, starts n8n and the mock LLM,
-then runs this file. Standard library only.
+then runs this file. The RegexPath and CuiChecksum classes need no mock LLM, so CI also runs
+them against the Docker setup from the README. Standard library only.
 """
 
 import json
 import os
 import pathlib
 import random
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -38,6 +40,27 @@ def cui_with_control(base):
     total = sum(int(d) * int(k) for d, k in zip(padded, key))
     control = (total * 10) % 11
     return f"{base}{0 if control == 10 else control}"
+
+
+def setUpModule():
+    """Wait until the webhook itself answers.
+
+    A health endpoint is not enough: n8n reports /healthz/readiness = 200 slightly before it has
+    activated the published workflows, and until then the webhook answers 404 "not registered".
+    """
+    seconds = float(os.environ.get("N8N_WEBHOOK_WAIT_SECONDS", "120"))
+    deadline = time.monotonic() + seconds
+    last = "no attempt made"
+    while time.monotonic() < deadline:
+        try:
+            status, body = post(sample("valid.txt"))
+            if status != 404:
+                return
+            last = f"HTTP 404: {body.get('message')}"
+        except (OSError, ValueError) as error:  # not listening yet, or not JSON yet
+            last = repr(error)
+        time.sleep(1)
+    raise RuntimeError(f"{URL} did not answer within {seconds:.0f}s. Last result: {last}")
 
 
 class RegexPath(unittest.TestCase):
