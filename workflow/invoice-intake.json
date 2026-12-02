@@ -1,0 +1,322 @@
+{
+  "id": "invoiceIntakeDemo1",
+  "name": "Invoice intake: extract, validate, route",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Invoice intake\nPOST the invoice text to the webhook. The flow extracts the fields (regex by default, an LLM when `use_llm` is true),\nruns deterministic checks, then answers `accepted` (200) or `needs_review` (202) with the reasons.\n\nA failed or malformed LLM answer never blocks the flow: it falls back to the regex parser.",
+        "height": 220,
+        "width": 520
+      },
+      "id": "a0000000-0000-4000-8000-000000000001",
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -280
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "invoice-intake",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "a0000000-0000-4000-8000-000000000002",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "b0000000-0000-4000-8000-000000000001"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Keeps only what the flow needs from the webhook call.\n// Edit the two llm_* values to point at a real provider (see README).\nconst cfg = { llm_base_url: 'http://127.0.0.1:8089/v1', llm_model: 'gpt-4o-mini' };\n\nreturn $input.all().map((item) => {\n  const body = item.json.body ?? item.json ?? {};\n  return {\n    json: {\n      text: typeof body.text === 'string' ? body.text : '',\n      use_llm: body.use_llm === true,\n      llm_base_url: cfg.llm_base_url,\n      llm_model: cfg.llm_model,\n      received_at: new Date().toISOString(),\n    },\n  };\n});"
+      },
+      "id": "a0000000-0000-4000-8000-000000000003",
+      "name": "Normalize input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c0000000-0000-4000-8000-000000000001",
+              "leftValue": "={{ $json.use_llm }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a0000000-0000-4000-8000-000000000004",
+      "name": "Use LLM?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.llm_base_url }}/chat/completions",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $json.llm_model, temperature: 0, response_format: { type: 'json_object' }, messages: [ { role: 'system', content: \"You extract fields from one Romanian invoice. Answer with a single JSON object and nothing else. Keys: supplier_name, supplier_cui, invoice_number, issue_date (YYYY-MM-DD), currency (ISO code), net, vat_rate, vat, total. Numbers are plain numbers with a dot as decimal separator. Use null for anything the invoice does not state. Never guess.\" }, { role: 'user', content: $json.text } ] }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "a0000000-0000-4000-8000-000000000005",
+      "name": "LLM extract",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        660,
+        -120
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Puts the model's JSON next to the original text.\n// If the call failed or the answer is not JSON, the next node falls back to the regex parser.\nconst original = $('Normalize input').item.json;\nlet llm_fields = null;\nlet llm_error = null;\ntry {\n  const content = $json.choices?.[0]?.message?.content;\n  if (typeof content !== 'string') {\n    throw new Error($json.error?.message || 'no content in the LLM response');\n  }\n  llm_fields = JSON.parse(content);\n} catch (e) {\n  llm_error = String(e.message || e);\n}\nreturn { json: { ...original, llm_fields, llm_error } };"
+      },
+      "id": "a0000000-0000-4000-8000-000000000006",
+      "name": "Keep LLM answer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// One place that turns the invoice into fields, from the LLM answer or from the text itself.\nconst KEYS = ['supplier_name', 'supplier_cui', 'invoice_number', 'issue_date', 'currency', 'net', 'vat_rate', 'vat', 'total'];\nconst NUMERIC = ['net', 'vat_rate', 'vat', 'total'];\n\nfunction num(value) {\n  if (value === null || value === undefined || value === '') return null;\n  const n = Number(String(value).replace(/\\s/g, ''));\n  return Number.isFinite(n) ? n : null;\n}\n\nfunction fromText(text) {\n  const pick = (re) => {\n    const m = text.match(re);\n    return m ? m[1].trim() : null;\n  };\n  return {\n    supplier_name: pick(/^Furnizor:\\s*(.+)$/im),\n    supplier_cui: pick(/^CUI:\\s*((?:RO)?\\s?\\d{2,10})\\s*$/im),\n    invoice_number: pick(/^FACTURA\\s+(.+)$/im),\n    issue_date: pick(/^Data:\\s*(\\d{4}-\\d{2}-\\d{2})\\s*$/im),\n    currency: pick(/^Total de plata:\\s*[\\d.]+\\s*([A-Z]{3})\\s*$/im),\n    net: num(pick(/^Total fara TVA:\\s*([\\d.]+)/im)),\n    vat_rate: num(pick(/^TVA\\s+([\\d.]+)\\s*%/im)),\n    vat: num(pick(/^TVA\\s+[\\d.]+\\s*%:\\s*([\\d.]+)/im)),\n    total: num(pick(/^Total de plata:\\s*([\\d.]+)/im)),\n  };\n}\n\nreturn $input.all().map((item) => {\n  const j = item.json;\n  let invoice;\n  let method = 'regex';\n  if (j.use_llm && j.llm_fields && typeof j.llm_fields === 'object') {\n    invoice = {};\n    for (const k of KEYS) invoice[k] = j.llm_fields[k] ?? null;\n    for (const k of NUMERIC) invoice[k] = num(invoice[k]);\n    method = 'llm';\n  } else {\n    invoice = fromText(j.text || '');\n    if (j.use_llm) method = 'regex_fallback';\n  }\n  return {\n    json: {\n      received_at: j.received_at,\n      extraction_method: method,\n      llm_error: j.llm_error ?? null,\n      invoice,\n    },\n  };\n});"
+      },
+      "id": "a0000000-0000-4000-8000-000000000007",
+      "name": "Extract fields",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Deterministic checks. Anything that fails goes to a person instead of being accepted.\nfunction cuiIsValid(raw) {\n  if (!raw) return false;\n  const digits = String(raw).toUpperCase().replace(/\\s/g, '').replace(/^RO/, '');\n  if (!/^\\d{2,10}$/.test(digits)) return false;\n  const control = Number(digits.slice(-1));\n  const body = digits.slice(0, -1).padStart(9, '0');\n  const key = [7, 5, 3, 2, 1, 7, 5, 3, 2];\n  let sum = 0;\n  for (let i = 0; i < 9; i++) sum += Number(body[i]) * key[i];\n  let expected = (sum * 10) % 11;\n  if (expected === 10) expected = 0;\n  return expected === control;\n}\n\nconst REQUIRED = ['supplier_name', 'supplier_cui', 'invoice_number', 'issue_date', 'net', 'vat', 'total'];\n\nreturn $input.all().map((item) => {\n  const inv = item.json.invoice || {};\n  const reasons = [];\n\n  for (const k of REQUIRED) {\n    if (inv[k] === null || inv[k] === undefined || inv[k] === '') reasons.push('missing_' + k);\n  }\n  if (inv.supplier_cui && !cuiIsValid(inv.supplier_cui)) reasons.push('invalid_cui_checksum');\n\n  if (inv.net !== null && inv.vat !== null && inv.total !== null) {\n    if (Math.abs(inv.net + inv.vat - inv.total) > 0.01) reasons.push('total_does_not_match_net_plus_vat');\n    if (inv.total <= 0) reasons.push('total_not_positive');\n  }\n  if (inv.net !== null && inv.vat !== null && inv.vat_rate !== null) {\n    if (Math.abs((inv.net * inv.vat_rate) / 100 - inv.vat) > 0.02) reasons.push('vat_does_not_match_rate');\n  }\n  if (inv.issue_date) {\n    const d = new Date(inv.issue_date + 'T00:00:00Z');\n    if (Number.isNaN(d.getTime())) reasons.push('invalid_issue_date');\n    else if (d.getTime() > Date.now() + 24 * 3600 * 1000) reasons.push('issue_date_in_future');\n  }\n\n  const status = reasons.length === 0 ? 'accepted' : 'needs_review';\n  return { json: { status, reasons, ...item.json } };\n});"
+      },
+      "id": "a0000000-0000-4000-8000-000000000008",
+      "name": "Validate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c0000000-0000-4000-8000-000000000002",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "accepted",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a0000000-0000-4000-8000-000000000009",
+      "name": "Accepted?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1540,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "a0000000-0000-4000-8000-000000000010",
+      "name": "Respond: accepted",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1760,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "responseCode": 202
+        }
+      },
+      "id": "a0000000-0000-4000-8000-000000000011",
+      "name": "Respond: needs review",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1760,
+        100
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalize input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize input": {
+      "main": [
+        [
+          {
+            "node": "Use LLM?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Use LLM?": {
+      "main": [
+        [
+          {
+            "node": "LLM extract",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Extract fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM extract": {
+      "main": [
+        [
+          {
+            "node": "Keep LLM answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep LLM answer": {
+      "main": [
+        [
+          {
+            "node": "Extract fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract fields": {
+      "main": [
+        [
+          {
+            "node": "Validate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate": {
+      "main": [
+        [
+          {
+            "node": "Accepted?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Accepted?": {
+      "main": [
+        [
+          {
+            "node": "Respond: accepted",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond: needs review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}
