@@ -36,7 +36,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// Keeps only what the flow needs from the webhook call.\n// Edit the two llm_* values to point at a real provider (see README).\nconst cfg = { llm_base_url: 'http://127.0.0.1:8089/v1', llm_model: 'gpt-4o-mini' };\n\nreturn $input.all().map((item) => {\n  const body = item.json.body ?? item.json ?? {};\n  return {\n    json: {\n      text: typeof body.text === 'string' ? body.text : '',\n      use_llm: body.use_llm === true,\n      llm_base_url: cfg.llm_base_url,\n      llm_model: cfg.llm_model,\n      received_at: new Date().toISOString(),\n    },\n  };\n});"
+        "jsCode": "// Keeps only what the flow needs from the webhook call.\n// Edit the two llm_* values to point at a real provider (see README).\nconst cfg = { llm_base_url: 'http://127.0.0.1:8089/v1', llm_model: 'gpt-4o-mini' };\n\nreturn $input.all().map((item) => {\n  const body = item.json.body ?? item.json ?? {};\n  return {\n    json: {\n      // A byte-order mark (some Windows editors add one) would hide the first line from the parser.\n      text: typeof body.text === 'string' ? body.text.replace(/^\\uFEFF/, '') : '',\n      use_llm: body.use_llm === true,\n      llm_base_url: cfg.llm_base_url,\n      llm_model: cfg.llm_model,\n      received_at: new Date().toISOString(),\n    },\n  };\n});"
       },
       "id": "a0000000-0000-4000-8000-000000000003",
       "name": "Normalize input",

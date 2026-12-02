@@ -83,6 +83,14 @@ class RegexPath(unittest.TestCase):
         self.assertEqual(status, 202)
         self.assertEqual(body["reasons"], ["vat_does_not_match_rate"])
 
+    def test_windows_line_endings_and_bom_do_not_change_the_answer(self):
+        text = "\ufeff" + sample("valid.txt").replace("\n", "\r\n")
+        status, body = post(text)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["status"], "accepted")
+        self.assertEqual(body["invoice"]["invoice_number"], "Seria EXM nr. 000123")
+        self.assertEqual(body["invoice"]["supplier_name"], "EXEMPLU DISTRIBUTIE SRL")
+
     def test_future_date_needs_review(self):
         status, body = post(sample("valid.txt").replace("2026-11-28", "2099-01-01"))
         self.assertEqual(status, 202)

@@ -77,11 +77,11 @@ bash scripts/ci.sh
 ```
 
 The script imports the workflow into a throwaway n8n, publishes it, starts n8n and a mock LLM, and runs
-12 end-to-end tests against the real webhook:
+13 end-to-end tests against the real webhook:
 
 | Area | What is checked |
 | --- | --- |
-| Regex path | a valid invoice is accepted; wrong total, wrong CUI, missing date, empty text, VAT that does not match the rate and a future date all go to review |
+| Regex path | a valid invoice is accepted; wrong total, wrong CUI, missing date, empty text, VAT that does not match the rate and a future date all go to review; Windows line endings and a byte-order mark do not change the answer |
 | CUI control digit | 12 generated numbers and 12 corrupted ones, compared with an independent Python implementation |
 | LLM path | the model's answer is used; it still goes through the checks; an HTTP error and a non-JSON answer both fall back to regex |
 
